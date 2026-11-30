@@ -1,7 +1,13 @@
 import { definePlugin, HttpError, type ApiContext, type PluginContext } from '@otwdesign/sdk'
 import { sql } from 'drizzle-orm'
 import { migrations, TABLE } from './migrations'
-import { createRequestLog, keepDays, vercelStayAlive } from './request-log'
+import {
+  createRequestLog,
+  headerName,
+  keepDays,
+  VERCEL_ASN_HEADER,
+  vercelStayAlive,
+} from './request-log'
 import { performanceSlot, TRACE_ID } from './slot'
 
 declare module '@otwdesign/sdk' {
@@ -15,6 +21,10 @@ declare module '@otwdesign/sdk' {
      * `1d`, `3d`, `7d` or `30d`.
      */
     'performance.keep_requests': string
+    /** Keeps the network part of each address in the request log, not the whole address. */
+    'performance.shorten_ips': boolean
+    /** The request header the hosting platform puts the visitor's network number (ASN) in. */
+    'performance.asn_header': string
   }
   interface Jobs {
     /** Deletes the request log's lines that are older than they're kept for. */
@@ -51,7 +61,7 @@ export default definePlugin({
       type: 'select',
       label: 'Keep request logs for',
       description:
-        'A line about every request the site answers: when, its path without the query string, its status, how long the server took, its queries and the memory in use. Nothing in it says who asked. About 0.2 KB a request in the database, with no limit on how many: a site that answers 100,000 requests a day adds about 20 MB a day. Lines are written a few at a time after responses have gone out, and older ones are deleted once a day.',
+        'A line about every request the site answers: when, its path without the query string, its status, how long the server took, its queries, the memory in use, the visitor’s IP address, their network’s number (ASN) where the platform says, and their browser’s agent string. An IP address is personal data in the EU: say so in the site’s privacy notice, or shorten the addresses below. About 0.35 KB a request in the database, with no limit on how many: a site that answers 100,000 requests a day adds about 35 MB a day. Lines are written a few at a time after responses have gone out, and older ones are deleted once a day.',
       // Not bare numbers, as the CMS's other time settings: `7d`, not `7`.
       options: [
         { value: 'off', label: 'Don’t keep' },
@@ -62,6 +72,26 @@ export default definePlugin({
       ],
       default: 'off',
       env: 'PERFORMANCE_KEEP_REQUESTS',
+    },
+    'performance.shorten_ips': {
+      type: 'boolean',
+      label: 'Shorten IP addresses',
+      description:
+        'Keep the network part of each address and zero the rest (203.0.113.47 is kept as 203.0.113.0), as analytics tools do. It still shows the network and roughly where; it no longer shows which visitor. Addresses already kept stay as they are.',
+      default: false,
+      env: 'PERFORMANCE_SHORTEN_IPS',
+    },
+    'performance.asn_header': {
+      type: 'text',
+      label: 'Network number header',
+      description:
+        'The request header your hosting platform puts the visitor’s network number (ASN) in. Vercel sends x-vercel-ip-as-number. Elsewhere, name the header your CDN or proxy adds, or leave it empty: the log’s ASN column then stays empty.',
+      default: VERCEL_ASN_HEADER,
+      env: 'PERFORMANCE_ASN_HEADER',
+      validate: (value) =>
+        value.trim() === '' || headerName(value)
+          ? null
+          : 'A header’s name: letters, digits and hyphens',
     },
   },
 
@@ -77,14 +107,22 @@ export default definePlugin({
     // memory and is written with others, after responses have gone out; with "Don't keep", the
     // listener returns at its first line. The queries load with the first write.
     const kept = () => keepDays(cms.settings.get('performance.keep_requests'))
+    // Read when the site starts: a new header's name is asked for from the next start.
+    const asnHeader = headerName(cms.settings.get('performance.asn_header')) ?? ''
     const log = createRequestLog({
       keeping: () => kept() > 0,
+      row: () => ({
+        shortenIps: cms.settings.get('performance.shorten_ips') === true,
+        asnHeader,
+      }),
       write: async (rows) => (await import('./log-store')).insertRequests(cms.db, rows),
       onLost: (count, error) =>
         cms.logger.error('Performance: request log lines were lost', { count, error }),
       stayAlive: vercelStayAlive,
     })
-    cms.traces.onRequest(log.add)
+    cms.traces.onRequest(log.add, {
+      headers: ['user-agent', ...(asnHeader ? [asnHeader] : [])],
+    })
     cms.jobs.define('performance.cleanup', {
       label: 'Delete request logs older than they’re kept for',
       everySeconds: DAY_SECONDS,

@@ -1,7 +1,13 @@
 import { ListTable, Notice, TableNav, Tabs } from '@otwdesign/admin-ui'
 import type { RequestTrace, SearchParams } from '@otwdesign/sdk'
 import { formatBytes, formatMs, summarize } from './format'
-import { MAX_LISTED, PER_PAGE, type RequestFilter, type StoredRequest } from './log-store'
+import {
+  MAX_LISTED,
+  parseNetwork,
+  PER_PAGE,
+  type RequestFilter,
+  type StoredRequest,
+} from './log-store'
 import {
   DatabasePanel,
   HooksPanel,
@@ -10,6 +16,7 @@ import {
   ServerPanel,
   TimelinePanel,
 } from './panels'
+import { parseAsn } from './request-log'
 import { CSS } from './styles'
 
 // The admin's screens, in a module of their own: the admin entry names them, and this loads the
@@ -142,8 +149,12 @@ export function parseFilter(searchParams: SearchParams): RequestFilter {
   const slower = Number(one(searchParams.slower))
   const page = Number(one(searchParams.page))
   const path = one(searchParams.path).slice(0, MAX_SEARCH)
+  const ip = parseNetwork(one(searchParams.ip).slice(0, MAX_SEARCH))
+  const asn = parseAsn(one(searchParams.asn))
   return {
     ...(path ? { path } : {}),
+    ...(ip ? { ip } : {}),
+    ...(asn ? { asn } : {}),
     ...([2, 3, 4, 5].includes(status) ? { statusClass: status } : {}),
     ...(Number.isFinite(slower) && slower > 0 ? { slowerThan: Math.min(slower, MAX_SLOWER) } : {}),
     order: one(searchParams.order) === 'slowest' ? 'slowest' : 'newest',
@@ -155,6 +166,8 @@ export function parseFilter(searchParams: SearchParams): RequestFilter {
 export function filterUrl(url: string, filter: RequestFilter, page = 1): string {
   const query = new URLSearchParams()
   if (filter.path) query.set('path', filter.path)
+  if (filter.ip) query.set('ip', filter.ip)
+  if (filter.asn) query.set('asn', String(filter.asn))
   if (filter.statusClass) query.set('status', String(filter.statusClass))
   if (filter.slowerThan) query.set('slower', String(filter.slowerThan))
   if (filter.order === 'slowest') query.set('order', 'slowest')
@@ -186,7 +199,9 @@ export function RequestLogPage({
   /** `null` for someone who may not change the setting. */
   settingsUrl: string | null
 }) {
-  const filtered = Boolean(filter.path || filter.statusClass || filter.slowerThan)
+  const filtered = Boolean(
+    filter.path || filter.statusClass || filter.slowerThan || filter.ip || filter.asn,
+  )
   const settings = settingsUrl ? <a href={settingsUrl}>Settings › Performance</a> : 'Settings'
   return (
     <>
@@ -199,8 +214,9 @@ export function RequestLogPage({
         </Notice>
       ) : (
         <p>
-          A line about every request the site answers, kept for {KEPT_FOR[days] ?? `${days} days`}.
-          Times are UTC; a request shows a few seconds after it ends.
+          A line about every request the site answers, with who asked, kept for{' '}
+          {KEPT_FOR[days] ?? `${days} days`}. Times are UTC; a request shows a few seconds after it
+          ends.
         </p>
       )}
       <p id="performance-log-size">
@@ -218,6 +234,28 @@ export function RequestLogPage({
             name="path"
             defaultValue={filter.path ?? ''}
             maxLength={MAX_SEARCH}
+          />
+        </label>{' '}
+        <label>
+          IP{' '}
+          <input
+            type="text"
+            name="ip"
+            defaultValue={filter.ip ?? ''}
+            maxLength={64}
+            size={18}
+            placeholder="203.0.113.7 or /24"
+          />
+        </label>{' '}
+        <label>
+          ASN{' '}
+          <input
+            type="text"
+            name="asn"
+            defaultValue={filter.asn ?? ''}
+            maxLength={12}
+            className="small-text"
+            inputMode="numeric"
           />
         </label>{' '}
         <label>
@@ -271,12 +309,40 @@ export function RequestLogPage({
             key: 'request',
             label: 'Request',
             render: (row) => (
-              <strong>
-                {row.method} {row.path || '–'}
-              </strong>
+              <>
+                <strong>
+                  {row.method} {row.path || '–'}
+                </strong>
+                {row.agent && (
+                  <>
+                    <br />
+                    <span className="description">{row.agent}</span>
+                  </>
+                )}
+              </>
             ),
           },
           { key: 'at', label: 'At', render: (row) => day(row.at) },
+          {
+            key: 'ip',
+            label: 'IP',
+            render: (row) =>
+              row.ip ? (
+                <a href={filterUrl(url, { order: 'newest', page: 1, ip: row.ip })}>{row.ip}</a>
+              ) : (
+                '–'
+              ),
+          },
+          {
+            key: 'asn',
+            label: 'ASN',
+            render: (row) =>
+              row.asn ? (
+                <a href={filterUrl(url, { order: 'newest', page: 1, asn: row.asn })}>AS{row.asn}</a>
+              ) : (
+                '–'
+              ),
+          },
           { key: 'status', label: 'Status', numeric: true, render: (row) => row.status ?? '–' },
           {
             key: 'server',

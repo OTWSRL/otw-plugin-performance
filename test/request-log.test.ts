@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   BATCH,
   createRequestLog,
+  headerName,
   keepDays,
   MAX_WAITING,
   MAX_WRITE,
+  parseAsn,
+  shortenIp,
   SOON_MS,
   toRow,
   vercelStayAlive,
@@ -23,6 +26,8 @@ const summary = (over: Partial<RequestSummary> = {}): RequestSummary => ({
   duration: 12.5,
   queries: { count: 3, time: 4.25 },
   heapUsed: 50_000_000,
+  ip: '203.0.113.47',
+  headers: { 'user-agent': 'Mozilla/5.0 (Macintosh) Test/1.0', 'x-vercel-ip-as-number': '15169' },
   ...over,
 })
 
@@ -46,7 +51,52 @@ describe('a request as a line of the log', () => {
       queries: 3,
       queryTime: 4.25,
       heap: 50_000_000,
+      ip: '203.0.113.47',
+      asn: null,
+      agent: 'Mozilla/5.0 (Macintosh) Test/1.0',
     })
+  })
+
+  it('keeps who asked: the address whole or shortened, the network where a header says, the agent', () => {
+    const how = { shortenIps: false, asnHeader: 'x-vercel-ip-as-number' }
+    expect(toRow(summary(), how)).toMatchObject({ ip: '203.0.113.47', asn: 15169 })
+    expect(toRow(summary(), { ...how, shortenIps: true })!.ip).toBe('203.0.113.0')
+    expect(toRow(summary(), { ...how, asnHeader: 'cf-asn' })!.asn).toBeNull()
+    expect(toRow(summary({ ip: null, headers: {} }), how)).toMatchObject({
+      ip: null,
+      asn: null,
+      agent: null,
+    })
+    // An agent string is whatever a visitor sends.
+    const odd = toRow(
+      summary({ headers: { 'user-agent': `Bot\u0000\n\u001b[31m${'x'.repeat(900)}` } }),
+    )!
+    expect(odd.agent).toHaveLength(512)
+    expect(odd.agent!.startsWith('Bot[31mxxx')).toBe(true)
+  })
+
+  it('shortens an address to its network', () => {
+    expect(shortenIp('203.0.113.47')).toBe('203.0.113.0')
+    expect(shortenIp('2001:db8:85a3:8d3:1319:8a2e:370:7348')).toBe('2001:db8:85a3::')
+    expect(shortenIp('2001:db8::1')).toBe('2001:db8:0::')
+    expect(shortenIp('::1')).toBe('0:0:0::')
+    expect(shortenIp('fe80::')).toBe('fe80:0:0::')
+  })
+
+  it('reads a network’s number, and nothing else, from a header', () => {
+    expect(['15169', 'AS15169', ' as32934 ', '4294967295'].map(parseAsn)).toEqual([
+      15169, 15169, 32934, 4_294_967_295,
+    ])
+    for (const not of [undefined, '', '0', '-1', '4294967296', '1e5', '15169 OR 1=1', 'AS']) {
+      expect(parseAsn(not)).toBeNull()
+    }
+  })
+
+  it('takes a header’s name from the setting, lower-cased, or none', () => {
+    expect(headerName(' X-Vercel-IP-As-Number ')).toBe('x-vercel-ip-as-number')
+    for (const not of ['', 'two words', 'cookie: x', undefined, 'x'.repeat(65)]) {
+      expect(headerName(not)).toBeNull()
+    }
   })
 
   it('leaves out Next.js’s own files, which a page asks for by the dozen', () => {

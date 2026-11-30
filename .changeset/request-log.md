@@ -6,11 +6,17 @@ A log of every request, kept for as long as an administrator chooses, and a bar 
 pages it measures less.
 
 **Performance › Request log** keeps a line about every request the site answers, whoever made it:
-when, the method, the path without its query string, the status, the server's time, its queries
-and the heap. **Settings › Performance › Keep request logs for** says for how long: 1 day, 3 days,
-7 days or 1 month; the default keeps none. Lines are written together after responses have gone
-out, never while a visitor waits, and a job deletes the old ones once a day. There is no limit on
-how many: about 0.2 KB a request. Needs OTW CMS 1.12, for `cms.traces.onRequest()`.
+when, the method, the path without its query string, the status, the server's time, its queries,
+the heap, and who asked: the IP address, the network's number (ASN) and the browser's agent
+string. **Settings › Performance** says for how long (1 day, 3 days, 7 days or 1 month; the
+default keeps none), whether addresses are shortened to their network, and which header the
+hosting platform puts the ASN in (Vercel's by default). Lines are written together after responses
+have gone out, never while a visitor waits, and a job deletes the old ones once a day. There is no
+limit on how many: about 0.35 KB a request. Needs OTW CMS 1.12, for `cms.traces.onRequest()`.
+
+The address is the connection's own, or what a proxy the site trusts says; a header a visitor can
+write is never taken. An IP address is personal data in the EU: a site that keeps them says so in
+its privacy notice, or shortens them.
 
 The bar and the screens:
 

@@ -14,7 +14,7 @@ export function keepDays(value: unknown): number {
     : 0
 }
 
-/** One request as the log keeps it: its summary and nothing that says who made it. */
+/** One request as the log keeps it. */
 export interface LoggedRequest {
   /** When it arrived, in milliseconds since the epoch. */
   at: number
@@ -29,6 +29,57 @@ export interface LoggedRequest {
   queryTime: number
   /** The server's heap when it ended, in bytes. */
   heap: number
+  /** The visitor's address, whole or shortened as the setting says; `null` when it isn't known. */
+  ip: string | null
+  /** The number of the network the address belongs to, where the platform says. */
+  asn: number | null
+  /** The browser's agent string. */
+  agent: string | null
+}
+
+/** How a request becomes a row: what the settings say when it ends. */
+export interface RowOptions {
+  /** Keep the network part of an address only. */
+  shortenIps: boolean
+  /** The lower-case name of the header the platform puts the network's number in; `''` for none. */
+  asnHeader: string
+}
+
+/** The header Vercel puts the visitor's network number in. */
+export const VERCEL_ASN_HEADER = 'x-vercel-ip-as-number'
+
+/** A header's name as a setting may hold it, lower-cased; `null` when it isn't one. */
+export function headerName(value: unknown): string | null {
+  const name = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return /^[a-z0-9][a-z0-9-]{0,63}$/.test(name) ? name : null
+}
+
+/**
+ * An address with its last part zeroed, as analytics tools keep them: the last 8 bits of an IPv4
+ * address, the last 80 of an IPv6 one. It still says which network and roughly where; it no
+ * longer says which visitor.
+ */
+export function shortenIp(ip: string): string {
+  if (ip.includes(':')) {
+    // Written out to eight groups, so the first three can be kept whatever `::` stood for.
+    const [head = '', tail = ''] = ip.split('::')
+    const left = head ? head.split(':') : []
+    const right = ip.includes('::') ? (tail ? tail.split(':') : []) : []
+    const groups = ip.includes('::')
+      ? [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right]
+      : left
+    return `${groups.slice(0, 3).join(':')}::`
+  }
+  return ip.replace(/\.\d+$/, '.0')
+}
+
+const MAX_ASN = 4_294_967_295
+
+/** A network's number from a header: `15169` or `AS15169`; `null` for anything else. */
+export function parseAsn(value: string | undefined): number | null {
+  const digits = /^(?:AS)?(\d{1,10})$/i.exec(value?.trim() ?? '')?.[1]
+  const asn = digits ? Number(digits) : 0
+  return asn > 0 && asn <= MAX_ASN ? asn : null
 }
 
 /** Rows written together once this many wait. */
@@ -43,15 +94,23 @@ export const SOON_MS = 250
 export const MAX_WAITING = 5000
 const MAX_PATH = 1024
 const MAX_METHOD = 16
+const MAX_AGENT = 512
+// Control characters, which an agent string has no use for and a log's reader shouldn't meet.
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f]/g
 
 /**
  * A summary as a row, or `null` for what isn't logged: Next.js's own files (`/_next/…`), which
  * the CMS doesn't answer and a page asks for by the dozen.
  */
-export function toRow(request: RequestSummary): LoggedRequest | null {
+export function toRow(
+  request: RequestSummary,
+  options: RowOptions = { shortenIps: false, asnHeader: '' },
+): LoggedRequest | null {
   const path = request.path ?? ''
   if (path.startsWith('/_next/')) return null
   const finite = (value: number) => (Number.isFinite(value) && value > 0 ? value : 0)
+  const agent = request.headers['user-agent']?.replace(CONTROL, '').slice(0, MAX_AGENT)
   return {
     at: request.startedAt,
     method: request.method.slice(0, MAX_METHOD).toUpperCase(),
@@ -64,6 +123,9 @@ export function toRow(request: RequestSummary): LoggedRequest | null {
     queries: Math.trunc(finite(request.queries.count)),
     queryTime: finite(request.queries.time),
     heap: Math.trunc(finite(request.heapUsed)),
+    ip: request.ip === null ? null : options.shortenIps ? shortenIp(request.ip) : request.ip,
+    asn: options.asnHeader ? parseAsn(request.headers[options.asnHeader]) : null,
+    agent: agent || null,
   }
 }
 
@@ -73,6 +135,8 @@ export type StayAlive = (work: Promise<unknown>) => void
 export interface RequestLogOptions {
   /** Whether requests are kept now: read for every request, so a change of the setting is at once. */
   keeping(): boolean
+  /** What the settings say about a row, read for every request too. */
+  row?(): RowOptions
   /** Writes rows to the database. */
   write(rows: LoggedRequest[]): Promise<void>
   /** Told when rows couldn't be written or had to be let go, and how many. */
@@ -152,7 +216,7 @@ export function createRequestLog(options: RequestLogOptions): RequestLog {
   return {
     add(request) {
       if (!options.keeping()) return
-      const row = toRow(request)
+      const row = toRow(request, options.row?.())
       if (!row) return
       if (rows.length >= MAX_WAITING) {
         rows = rows.slice(rows.length - MAX_WAITING + 1)

@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import type { Database } from '@otwdesign/sdk'
 import { sql, type SQL } from 'drizzle-orm'
 import type { LoggedRequest } from './request-log'
@@ -19,10 +20,11 @@ export async function insertRequests(db: Database, rows: readonly LoggedRequest[
   if (rows.length === 0) return
   const values = rows.map(
     (row) =>
-      sql`(${new Date(row.at).toISOString()}::timestamptz, ${row.method}, ${row.path}, ${row.status}, ${row.duration}, ${row.queries}, ${row.queryTime}, ${row.heap})`,
+      sql`(${new Date(row.at).toISOString()}::timestamptz, ${row.method}, ${row.path}, ${row.status}, ${row.duration}, ${row.queries}, ${row.queryTime}, ${row.heap}, ${row.ip}::inet, ${row.asn}, ${row.agent})`,
   )
   await db.execute(sql`
-    INSERT INTO performance_requests (at, method, path, status, duration, queries, query_time, heap)
+    INSERT INTO performance_requests
+      (at, method, path, status, duration, queries, query_time, heap, ip, asn, agent)
     VALUES ${sql.join(values, sql`, `)}
   `)
 }
@@ -66,8 +68,25 @@ export interface RequestFilter {
   statusClass?: number
   /** Requests that took at least this many milliseconds. */
   slowerThan?: number
+  /** An address, or a network as `203.0.113.0/24`: checked by `parseNetwork()` before it's here. */
+  ip?: string
+  /** A network's number. */
+  asn?: number
   order: 'newest' | 'slowest'
   page: number
+}
+
+/**
+ * What someone typed as an address or a network, as PostgreSQL's `inet` takes it, or `null`:
+ * `203.0.113.7`, `203.0.113.0/24`, `2001:db8::/32`. Checked here, so the query never fails on it.
+ */
+export function parseNetwork(text: string): string | null {
+  const [address = '', bits, ...rest] = text.trim().toLowerCase().split('/')
+  const kind = isIP(address)
+  if (kind === 0 || rest.length > 0) return null
+  if (bits === undefined) return address
+  if (!/^\d{1,3}$/.test(bits) || Number(bits) > (kind === 4 ? 32 : 128)) return null
+  return `${address}/${Number(bits)}`
 }
 
 export const PER_PAGE = 50
@@ -85,6 +104,9 @@ function conditions(filter: RequestFilter): SQL {
     parts.push(sql`status >= ${from} AND status < ${from + 100}`)
   }
   if (filter.slowerThan && filter.slowerThan > 0) parts.push(sql`duration >= ${filter.slowerThan}`)
+  // `<<=` is "is, or is within": one address matches itself, a network what's in it.
+  if (filter.ip) parts.push(sql`ip <<= ${filter.ip}::inet`)
+  if (filter.asn) parts.push(sql`asn = ${filter.asn}`)
   return parts.length > 0 ? sql`WHERE ${sql.join(parts, sql` AND `)}` : sql``
 }
 
@@ -99,7 +121,7 @@ export async function listRequests(
   const found = await db.execute(sql`
     SELECT id::text AS id, (extract(epoch FROM at) * 1000)::float8 AS at, method, path, status,
            duration::float8 AS duration, queries, query_time::float8 AS "queryTime",
-           heap::float8 AS heap
+           heap::float8 AS heap, host(ip) AS ip, asn::float8 AS asn, agent
     FROM performance_requests ${where}
     ORDER BY ${order} LIMIT ${PER_PAGE} OFFSET ${offset}
   `)

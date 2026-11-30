@@ -36,17 +36,28 @@ once an administrator chooses for how long in **Settings › Performance**: 1 da
 1 month. The default is not to keep any.
 
 - **What a line holds:** when, the method, the path without its query string (which can hold a
-  token), the status, the server's time, how many queries and their time, and the heap. Nothing
-  says who asked. Next.js's own files (`/_next/…`) aren't logged.
+  token), the status, the server's time, how many queries and their time, the heap, and who
+  asked: the IP address, the network's number (ASN) and the browser's agent string. Next.js's own
+  files (`/_next/…`) aren't logged.
+- **The IP address** is the connection's own. Behind a proxy the site trusts (`CMS_TRUST_PROXY`)
+  or on Vercel, it's what the proxy says (`X-Real-IP`, or the last address in `X-Forwarded-For`);
+  a header a visitor can write is never taken. **Shorten IP addresses** keeps the network part
+  only (203.0.113.47 as 203.0.113.0). An IP address is personal data in the EU: a site that keeps
+  them says so in its privacy notice.
+- **The ASN** comes from a header the hosting platform adds: Vercel's `x-vercel-ip-as-number` by
+  default, or the one **Network number header** names. Without one, the column is empty.
 - **When it's written:** lines wait in memory and are written together, 200 at a time or five
   seconds after the first, after responses have gone out. A server that's stopped loses the lines
   still waiting. On Vercel, the function is asked to stay for the write (`waitUntil`).
-- **How much it holds:** about 0.2 KB a request, indexes included (6,077 requests took 1.0 MB),
-  with no limit on how many. A job deletes what's older than the setting says once a day;
-  "Don't keep" deletes everything.
-- The list filters by path, status and time, newest or slowest first.
+- **How much it holds:** about 0.35 KB a request, indexes included (5,074 requests took 1.7 MB),
+  with no limit on how many: 100,000 requests a day is about 35 MB a day. A job deletes what's
+  older than the setting says once a day; "Don't keep" deletes everything.
+- The list filters by path, IP address or network (`203.0.113.0/24`), ASN, status and time,
+  newest or slowest first; an address or an ASN in the list opens that visitor's or network's
+  requests.
 
-`PERFORMANCE_KEEP_REQUESTS` (`off`, `1d`, `3d`, `7d`, `30d`) sets it from the environment.
+`PERFORMANCE_KEEP_REQUESTS` (`off`, `1d`, `3d`, `7d`, `30d`), `PERFORMANCE_SHORTEN_IPS` and
+`PERFORMANCE_ASN_HEADER` set these from the environment.
 
 ## What it costs
 
@@ -68,9 +79,9 @@ from npm with OTW CMS 1.12, once without the plugin and once with it:
 - **The server** records every request while the plugin is active, and drops the recording when
   the request ends unless someone with the bar made it. The admin's screens load the first time
   one is opened.
-- **With the request log on,** a request took 0.02 to 0.1 ms longer on average on a site with the
-  embedded database, where the write shares the site's process. It wasn't measured on a
-  PostgreSQL server of its own.
+- **With the request log on,** a request took no longer on a PostgreSQL server (within 0.1 ms
+  either way, 400 requests of five pages, twice). On the embedded database, where the write
+  shares the site's process, it took 0.1 to 0.2 ms longer.
 
 ## Prerendered pages
 

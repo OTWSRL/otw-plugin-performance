@@ -112,7 +112,7 @@ export default defineAdmin(performance, (cms) => {
     name: 'log',
     page: 'performance.settings',
     title: 'Request log',
-    fields: ['performance.keep_requests'],
+    fields: ['performance.keep_requests', 'performance.shorten_ips', 'performance.asn_header'],
     link: { label: 'See the request log', url: cms.admin.url('performance.log') },
   })
 })

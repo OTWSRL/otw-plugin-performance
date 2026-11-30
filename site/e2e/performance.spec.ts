@@ -261,6 +261,10 @@ test('the request log keeps every request for as long as the setting says', asyn
   await visitor.goto('/catalog?token=secret-value')
   await expect(visitor.getByRole('heading', { name: 'Catalog' })).toBeVisible()
   await visitor.goto('/nothing-here')
+  // A header anyone can write: the log keeps the connection's address, not this one.
+  await visitor.request.get('/about', {
+    headers: { 'x-forwarded-for': '6.6.6.6', 'x-real-ip': '6.6.6.6' },
+  })
   await visitor.context().close()
 
   // Lines are written a few seconds after the responses, never during them.
@@ -272,6 +276,23 @@ test('the request log keeps every request for as long as the setting says', asyn
   await expect(page.getByText('kept for 7 days')).toBeVisible()
   await expect(page.getByRole('main')).not.toContainText('secret-value')
   await expect(page.getByRole('main')).not.toContainText('/_next/')
+  // Who asked: this machine's own address, and the browser's agent string.
+  const catalog = log.getByRole('row').filter({ hasText: 'GET /catalog' }).first()
+  await expect(catalog).toContainText(/127\.0\.0\.1|::1/)
+  await expect(catalog).toContainText(/Mozilla\/5\.0 .*Chrome/)
+  await expect(async () => {
+    await page.goto('/admin/performance/log?path=about')
+    await expect(log).toContainText('GET /about')
+  }).toPass({ timeout: 30_000 })
+  await expect(page.getByRole('main')).not.toContainText('6.6.6.6')
+  // An address is a link to that visitor's other requests.
+  await log
+    .getByRole('link', { name: /^(127\.0\.0\.1|::1)$/ })
+    .first()
+    .click()
+  await expect(page).toHaveURL(/[?&]ip=/)
+  await expect(log).toContainText('GET /about')
+  await page.goto('/admin/performance/log')
 
   // The filter: what wasn't found, and only that.
   await page.getByLabel('Path has').fill('')

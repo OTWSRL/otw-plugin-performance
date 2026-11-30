@@ -12,6 +12,7 @@ import {
   listRequests,
   logSize,
   MAX_LISTED,
+  parseNetwork,
 } from '../src/log-store'
 import { WAIT_MS, type LoggedRequest } from '../src/request-log'
 
@@ -39,12 +40,12 @@ afterEach(async () => {
   site = undefined
 })
 
-const boot = async (keep?: string) =>
+const boot = async (keep?: string, settings: Record<string, unknown> = {}) =>
   (site = await createTestKernel({
     plugins: [performance, catalog],
     admin: [performanceAdmin],
     tracing: true,
-    settings: keep ? { 'performance.keep_requests': keep } : {},
+    settings: { ...(keep ? { 'performance.keep_requests': keep } : {}), ...settings },
   }))
 
 const all = (harness: TestKernel) => listRequests(harness.db, { order: 'newest', page: 1 })
@@ -58,6 +59,9 @@ const row = (over: Partial<LoggedRequest> = {}): LoggedRequest => ({
   queries: 2,
   queryTime: 3,
   heap: 40_000_000,
+  ip: '203.0.113.47',
+  asn: 15169,
+  agent: 'Mozilla/5.0 Test',
   ...over,
 })
 
@@ -110,6 +114,49 @@ describe('the log of every request', () => {
     expect(about).toMatchObject({ path: '/about', queries: 0 })
     expect(JSON.stringify(rows)).not.toContain('secret-value')
     expect(harness.traces!.list()).toEqual([])
+  })
+
+  it('keeps who asked: the connection’s address, the platform’s network number, the agent', async () => {
+    const harness = await boot('7d')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await harness.inRequest('/catalog', async () => {}, {
+      address: '203.0.113.47',
+      headers: {
+        'user-agent': 'Mozilla/5.0 (X11; Linux) Firefox/140.0',
+        'x-vercel-ip-as-number': '15169',
+        // What a visitor can write changes nothing: the site trusts no proxy here.
+        'x-forwarded-for': '10.9.8.7',
+        'x-real-ip': '10.9.8.7',
+        cookie: 'cms_session=secret-value',
+      },
+    })
+    await harness.inRequest('/about', async () => {})
+    const [about, list] = await written(harness, 2)
+    expect(list).toMatchObject({
+      ip: '203.0.113.47',
+      asn: 15169,
+      agent: 'Mozilla/5.0 (X11; Linux) Firefox/140.0',
+    })
+    expect(about).toMatchObject({ ip: null, asn: null, agent: null })
+    expect(JSON.stringify([about, list])).not.toContain('secret-value')
+  })
+
+  it('keeps addresses shortened when the setting says, and reads the header it names', async () => {
+    const harness = await boot('7d', {
+      'performance.shorten_ips': true,
+      'performance.asn_header': 'CF-ASN',
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await harness.inRequest('/a', async () => {}, {
+      address: '203.0.113.47',
+      headers: { 'cf-asn': 'AS13335', 'x-vercel-ip-as-number': '15169' },
+    })
+    await harness.inRequest('/b', async () => {}, { address: '2001:db8:85a3::8a2e:370:7334' })
+    const rows = await written(harness, 2)
+    expect(rows.map((kept) => [kept.path, kept.ip, kept.asn])).toEqual([
+      ['/b', '2001:db8:85a3::', null],
+      ['/a', '203.0.113.0', 13335],
+    ])
   })
 
   it('has a daily job that deletes what is older than it’s kept for', async () => {
@@ -178,11 +225,61 @@ describe('the list', () => {
     expect((await all(harness)).matching).toBe(4)
   })
 
+  it('finds one visitor’s requests, a network’s, and an ASN’s', async () => {
+    const harness = await boot()
+    await insertRequests(harness.db, [
+      row({ path: '/one', ip: '203.0.113.47', asn: 15169 }),
+      row({ path: '/neighbour', ip: '203.0.113.9', asn: 15169 }),
+      row({ path: '/elsewhere', ip: '198.51.100.4', asn: 32934 }),
+      row({ path: '/six', ip: '2001:db8::1', asn: null }),
+      row({ path: '/unknown', ip: null, asn: null }),
+    ])
+    const paths = async (filter: Parameters<typeof parseFilter>[0]) =>
+      (await listRequests(harness.db, parseFilter(filter))).rows.map((found) => found.path).sort()
+
+    expect(await paths({ ip: '203.0.113.47' })).toEqual(['/one'])
+    expect(await paths({ ip: ' 203.0.113.0/24 ' })).toEqual(['/neighbour', '/one'])
+    expect(await paths({ ip: '2001:db8::/32' })).toEqual(['/six'])
+    expect(await paths({ asn: 'AS15169' })).toEqual(['/neighbour', '/one'])
+    expect(await paths({ asn: '32934', ip: '198.51.100.0/24' })).toEqual(['/elsewhere'])
+    // What isn't an address or a number isn't a filter, and never reaches the database.
+    expect(await paths({ ip: "1.2.3.4'; DROP TABLE performance_requests; --" })).toHaveLength(5)
+    expect(await paths({ ip: '203.0.113.0/99', asn: '1 OR 1=1' })).toHaveLength(5)
+    expect((await all(harness)).rows.find((found) => found.path === '/six')).toMatchObject({
+      ip: '2001:db8::1',
+    })
+  })
+
+  it('takes an address or a network as PostgreSQL does, and nothing else', () => {
+    expect(parseNetwork(' 203.0.113.7 ')).toBe('203.0.113.7')
+    expect(parseNetwork('203.0.113.0/24')).toBe('203.0.113.0/24')
+    expect(parseNetwork('2001:DB8::/032')).toBe('2001:db8::/32')
+    for (const not of [
+      '',
+      'example.com',
+      '203.0.113',
+      '203.0.113.0/33',
+      '::1/129',
+      '1.2.3.4/8/8',
+    ]) {
+      expect(parseNetwork(not)).toBeNull()
+    }
+  })
+
   it('reads its filter from the address, and ignores what it doesn’t understand', () => {
     expect(parseFilter({})).toEqual({ order: 'newest', page: 1 })
     expect(
       parseFilter({ path: '  /shop ', status: '4', slower: '250.5', order: 'slowest', page: '3' }),
     ).toEqual({ path: '/shop', statusClass: 4, slowerThan: 250.5, order: 'slowest', page: 3 })
+    expect(parseFilter({ ip: '203.0.113.0/24', asn: 'as15169' })).toEqual({
+      ip: '203.0.113.0/24',
+      asn: 15169,
+      order: 'newest',
+      page: 1,
+    })
+    expect(filterUrl('/log', parseFilter({ ip: '2001:db8::/32', asn: '15169' }))).toBe(
+      '/log?ip=2001%3Adb8%3A%3A%2F32&asn=15169',
+    )
     expect(
       parseFilter({
         path: ['/a', '/b'],
@@ -221,10 +318,15 @@ describe('the Request log screen', () => {
     const harness = await boot('7d')
     const admin = await harness.signIn()
     await insertRequests(harness.db, [
-      row({ path: '/shop/<script>', duration: 1234 }),
+      row({ path: '/shop/<script>', duration: 1234, agent: 'Bot <img src=x onerror=alert(1)>' }),
       row({ path: '/missing', status: 404 }),
     ])
     const html = await render(harness, '/admin/performance/log', admin.user)
+    // Who asked, each a link to their other requests; an agent string is text, whatever it says.
+    expect(html).toContain('href="/admin/performance/log?ip=203.0.113.47"')
+    expect(html).toContain('href="/admin/performance/log?asn=15169">AS15169')
+    expect(html).toContain('Bot &lt;img src=x onerror=alert(1)&gt;')
+    expect(html).not.toContain('<img')
     expect(html).toContain('kept for 7 days')
     expect(html).toContain('2 requests')
     expect(html).toContain('GET /shop/&lt;script&gt;')
