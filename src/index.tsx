@@ -48,7 +48,7 @@ async function requireViewer(cms: PluginContext, context: ApiContext): Promise<v
 
 export default definePlugin({
   id: 'performance',
-  version: '1.0.2',
+  version: '1.1.0',
   name: 'Performance',
   icon: 'chart',
   description:
