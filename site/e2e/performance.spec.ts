@@ -236,3 +236,56 @@ test('a hint the server turns down is forgotten', async ({ page, context }) => {
     .toBe(false)
   await expect(bar(page)).toHaveCount(0)
 })
+
+// A line about every request, whoever made it, once an administrator chooses for how long.
+test('the request log keeps every request for as long as the setting says', async ({
+  page,
+  browser,
+}) => {
+  await signIn(page, ADMIN)
+  const tabs = page.getByRole('navigation', { name: 'Performance' })
+  await page.goto('/admin/performance')
+  await tabs.getByRole('link', { name: 'Request log' }).click()
+  await expect(page).toHaveURL('/admin/performance/log')
+  await expect(page.getByText('Request logs aren’t kept.')).toBeVisible()
+  await expect(page.locator('#performance-log-size')).toHaveText('No requests are kept yet.')
+
+  await tabs.getByRole('link', { name: 'Settings' }).click()
+  await expect(page).toHaveURL('/admin/performance/settings')
+  await page.getByLabel('Keep request logs for').selectOption('7d')
+  await page.getByRole('button', { name: 'Save Changes' }).click()
+  await notice(page, 'Settings saved.')
+
+  // A visitor who isn't signed in, with something in the address a log shouldn't hold.
+  const visitor = await (await browser.newContext()).newPage()
+  await visitor.goto('/catalog?token=secret-value')
+  await expect(visitor.getByRole('heading', { name: 'Catalog' })).toBeVisible()
+  await visitor.goto('/nothing-here')
+  await visitor.context().close()
+
+  // Lines are written a few seconds after the responses, never during them.
+  const log = page.getByRole('table', { name: 'Request log' })
+  await expect(async () => {
+    await page.goto('/admin/performance/log?path=catalog')
+    await expect(log).toContainText('GET /catalog')
+  }).toPass({ timeout: 30_000 })
+  await expect(page.getByText('kept for 7 days')).toBeVisible()
+  await expect(page.getByRole('main')).not.toContainText('secret-value')
+  await expect(page.getByRole('main')).not.toContainText('/_next/')
+
+  // The filter: what wasn't found, and only that.
+  await page.getByLabel('Path has').fill('')
+  await page.getByLabel('Status').selectOption('4')
+  await page.getByRole('button', { name: 'Filter' }).click()
+  await expect(page).toHaveURL(/status=4/)
+  await expect(log).toContainText('GET /nothing-here')
+  await expect(log).not.toContainText('GET /catalog')
+
+  // Back to not keeping: the screen says so.
+  await page.goto('/admin/performance/settings')
+  await page.getByLabel('Keep request logs for').selectOption('off')
+  await page.getByRole('button', { name: 'Save Changes' }).click()
+  await notice(page, 'Settings saved.')
+  await page.goto('/admin/performance/log')
+  await expect(page.getByText('Request logs aren’t kept.')).toBeVisible()
+})

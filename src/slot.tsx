@@ -6,7 +6,7 @@ export const TRACE_ID = /^[0-9a-f]{32}$/
 
 /**
  * The bar, for people who may see it, at the end of the site's pages and the admin's screens; it
- * keeps this request's trace so the bar can fetch it.
+ * keeps this request's trace so the bar can fetch it. Everyone else gets nothing in the page.
  */
 export function performanceSlot(cms: PluginContext) {
   return function PerformanceSlot({ user }: { user: User | null }) {

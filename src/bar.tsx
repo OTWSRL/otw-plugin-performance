@@ -592,3 +592,6 @@ function NavigationsPanel({ navigations }: { navigations: Navigation[] }) {
     </>
   )
 }
+
+// The default export too: the wrapper that loads this file says `import('./bar')` and no more.
+export default PerformanceBar

@@ -4,7 +4,8 @@ import type { ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
 import performance from '../src'
-import performanceAdmin, { RequestPage, RequestsPage } from '../src/admin'
+import performanceAdmin from '../src/admin'
+import { RequestPage, RequestsPage } from '../src/admin-screens'
 import { PrerenderedPerformanceBar } from '../src/prerendered'
 
 // A page that runs the same query once per item: the N+1 the bar should point out. Plain SQL,

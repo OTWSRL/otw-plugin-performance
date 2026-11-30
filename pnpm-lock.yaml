@@ -35,6 +35,9 @@ importers:
       '@types/react-dom':
         specifier: ^19.2.0
         version: 19.3.0(@types/react@19.3.0)
+      drizzle-orm:
+        specifier: link:../nextjs-cms/packages/core/node_modules/drizzle-orm
+        version: link:../nextjs-cms/packages/core/node_modules/drizzle-orm
       eslint:
         specifier: ^10.0.0
         version: 10.14.0

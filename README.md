@@ -29,11 +29,48 @@ others) get the bar. For each request, it shows:
 site's Performance page; how tracing works is in its Hosting › Tracing and Plugin Handbook ›
 Tracing.
 
+## The request log
+
+**Performance › Request log** keeps a line about every request the site answers, whoever made it,
+once an administrator chooses for how long in **Settings › Performance**: 1 day, 3 days, 7 days or
+1 month. The default is not to keep any.
+
+- **What a line holds:** when, the method, the path without its query string (which can hold a
+  token), the status, the server's time, how many queries and their time, and the heap. Nothing
+  says who asked. Next.js's own files (`/_next/…`) aren't logged.
+- **When it's written:** lines wait in memory and are written together, 200 at a time or five
+  seconds after the first, after responses have gone out. A server that's stopped loses the lines
+  still waiting. On Vercel, the function is asked to stay for the write (`waitUntil`).
+- **How much it holds:** about 0.2 KB a request, indexes included (6,077 requests took 1.0 MB),
+  with no limit on how many. A job deletes what's older than the setting says once a day;
+  "Don't keep" deletes everything.
+- The list filters by path, status and time, newest or slowest first.
+
+`PERFORMANCE_KEEP_REQUESTS` (`off`, `1d`, `3d`, `7d`, `30d`) sets it from the environment.
+
 ## What it costs
 
-It reads the traces the CMS records with OpenTelemetry (`cms.traces`), which OTW CMS has from
-1.0.0. For people who can't see the bar, it adds the recording (about 0.15 ms on the server) and
-none of the bar's code: it's a chunk of its own, loaded only where the bar shows.
+It reads the traces the CMS records with OpenTelemetry (`cms.traces`). Measured on sites built
+from npm with OTW CMS 1.12, once without the plugin and once with it:
+
+| Where                                     | Without the plugin | With it, active | The difference                          |
+| ----------------------------------------- | ------------------ | --------------- | --------------------------------------- |
+| A visitor's page (HTML)                   | 11,579 B           | 11,583 B        | 4 B                                     |
+| Script a visitor downloads                | 141.8 KB           | 142.1 KB        | 0.2 KB compressed, once                 |
+| A visitor's page, server time             | 3.36 ms            | 3.41 ms         | The recording: at the edge of measuring |
+| An admin screen, for someone with the bar | 35,100 B           | 36,201 B        | 1.1 KB (0.23 KB compressed)             |
+| The same screen, server time              | 4.09 ms            | 4.27 ms         | 0.2 ms                                  |
+
+- **Visitors** get none of the bar: a wrapper of 0.2 KB that loads it for people who may see it,
+  and nothing in the page.
+- **People with the bar** download it once (10 KB compressed) and one trace a page (1.5 KB). The
+  bar is drawn in the browser: the server sends its settings and none of its markup.
+- **The server** records every request while the plugin is active, and drops the recording when
+  the request ends unless someone with the bar made it. The admin's screens load the first time
+  one is opened.
+- **With the request log on,** a request took 0.02 to 0.1 ms longer on average on a site with the
+  embedded database, where the write shares the site's process. It wasn't measured on a
+  PostgreSQL server of its own.
 
 ## Prerendered pages
 
